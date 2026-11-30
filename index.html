@@ -31,6 +31,7 @@
               <label>Tipo<select id="transaction-type"><option value="income">Receita</option><option value="expense">Despesa</option></select></label>
               <label>Valor (R$)<input id="transaction-amount" type="number" inputmode="decimal" min="0.01" step="0.01" required /></label>
               <label>Categoria<input id="transaction-category" type="text" maxlength="60" required placeholder="Ex.: Alimentação" /></label>
+              <label id="payment-method-field">Como pagou?<select id="payment-method"><option value="cash">À vista / débito / Pix</option><option value="pagbank">Cartão PagBank</option><option value="mercado">Cartão Mercado Pago</option></select></label>
               <label>Data<input id="transaction-date" type="date" required /></label>
               <label class="full">Descrição (opcional)<input id="transaction-description" type="text" maxlength="140" placeholder="Ex.: Mercado da semana" /></label>
               <button class="full" type="submit">Salvar lançamento</button>
@@ -49,6 +50,10 @@
             </form>
             <div id="investment-list" class="records"></div>
           </article>
+        </section>
+        <section class="grid">
+          <article class="panel"><p class="eyebrow">EMPRÉSTIMO PESSOAL</p><h2>Empréstimo dentista</h2><div id="loan-list" class="loan-list"></div></article>
+          <article class="panel"><p class="eyebrow">CARTÕES</p><h2>Faturas do mês</h2><p class="muted">Compras no cartão entram uma vez como despesa e somam na fatura. Marcar a fatura como paga não cria uma nova despesa.</p><div id="card-bills" class="card-bills"></div></article>
         </section>
         <section class="panel"><p class="eyebrow">HISTÓRICO</p><h2>Lançamentos do mês</h2><div id="transactions-list" class="records"></div></section>
       </main>

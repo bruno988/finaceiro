@@ -3,18 +3,24 @@ const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL
 const storageKey = "meu-fluxo-dados-v1";
 let transactions = [];
 let investments = [];
+let loans = [];
+let cardBills = {};
 
 function makeId() { return crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`; }
 function escapeHtml(text = "") { return String(text).replace(/[&<>'"]/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[char])); }
 function localIsoDate(date = new Date()) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }
-function saveData() { localStorage.setItem(storageKey, JSON.stringify({ version: 1, transactions, investments })); }
+function defaultLoans() { return [{ id: "emprestimo-dentista", name: "Empréstimo dentista", total: 5000, paid: 1952.65, monthly_amount: 417, deposits: [] }]; }
+function saveData() { localStorage.setItem(storageKey, JSON.stringify({ version: 2, transactions, investments, loans, cardBills })); }
 
 function loadData() {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) || "{}");
     transactions = Array.isArray(saved.transactions) ? saved.transactions : [];
     investments = Array.isArray(saved.investments) ? saved.investments : [];
-  } catch { transactions = []; investments = []; }
+    loans = Array.isArray(saved.loans) ? saved.loans : defaultLoans();
+    cardBills = saved.cardBills && typeof saved.cardBills === "object" ? saved.cardBills : {};
+  } catch { transactions = []; investments = []; loans = defaultLoans(); cardBills = {}; }
+  saveData();
   updateDashboard();
 }
 
@@ -28,6 +34,9 @@ function updateDashboard() {
   $("#expense-total").textContent = money.format(expense);
   $("#balance-total").textContent = money.format(income - expense);
   $("#investment-total").textContent = money.format(invested);
+
+  renderLoans();
+  renderCardBills(month, visible);
 
   const byCategory = Object.entries(visible.filter(t => t.type === "expense").reduce((map, t) => ({ ...map, [t.category]: (map[t.category] || 0) + Number(t.amount) }), {})).sort((a, b) => b[1] - a[1]);
   const maximum = byCategory[0]?.[1] || 1;
@@ -43,6 +52,26 @@ function updateDashboard() {
   $("#investment-list").innerHTML = investments.length ? investments.map(i => recordHtml(i, "investment")).join("") : "<p class='muted'>Nenhum investimento cadastrado.</p>";
 }
 
+function renderLoans() {
+  $("#loan-list").innerHTML = loans.map(loan => {
+    const paid = Math.min(Number(loan.paid) || 0, Number(loan.total) || 0);
+    const remaining = Math.max(0, Number(loan.total) - paid);
+    const percentage = loan.total ? Math.min(100, paid / loan.total * 100) : 0;
+    const months = loan.monthly_amount ? Math.ceil(remaining / loan.monthly_amount) : null;
+    return `<div class="loan-card"><div class="loan-summary"><div><strong>${escapeHtml(loan.name)}</strong><small>${money.format(paid)} de ${money.format(loan.total)} guardados</small></div><strong>${Math.round(percentage)}%</strong></div><div class="progress-track"><div class="progress-fill" style="width:${percentage}%"></div></div><div class="loan-numbers"><span>Faltam <strong>${money.format(remaining)}</strong></span><span>Depósito mensal: <strong>${money.format(loan.monthly_amount)}</strong></span></div><p class="muted">${remaining ? `Neste ritmo, faltam cerca de ${months} ${months === 1 ? "mês" : "meses"}.` : "Meta concluída!"}</p><form class="loan-deposit-form" data-id="${loan.id}"><label>Registrar depósito<input name="amount" type="number" min="0.01" step="0.01" value="${remaining ? loan.monthly_amount : ""}" required /></label><button type="submit" ${remaining ? "" : "disabled"}>Adicionar</button></form></div>`;
+  }).join("");
+}
+
+function renderCardBills(month, visible) {
+  const cards = [{ id: "pagbank", name: "Cartão PagBank" }, { id: "mercado", name: "Cartão Mercado Pago" }];
+  $("#card-bills").innerHTML = cards.map(card => {
+    const total = visible.filter(t => t.type === "expense" && t.payment_method === card.id).reduce((sum, t) => sum + Number(t.amount), 0);
+    const key = `${card.id}:${month}`;
+    const paid = Boolean(cardBills[key]?.paid);
+    return `<div class="card-bill"><div><strong>${card.name}</strong><small>Fatura de ${month.split("-").reverse().join("/")}</small></div><div class="card-bill-value"><strong>${money.format(total)}</strong><button class="bill-status ${paid ? "paid" : ""}" data-card="${card.id}" data-month="${month}" ${total ? "" : "disabled"}>${paid ? "Fatura paga" : "Marcar como paga"}</button></div></div>`;
+  }).join("");
+}
+
 function recordHtml(item, kind) {
   const transaction = kind === "transaction";
   const title = transaction ? item.category : item.name;
@@ -53,10 +82,17 @@ function recordHtml(item, kind) {
 
 $("#reference-month").addEventListener("change", updateDashboard);
 $("#refresh-button").addEventListener("click", loadData);
+function updatePaymentMethodVisibility() {
+  $("#payment-method-field").hidden = $("#transaction-type").value !== "expense";
+}
+$("#transaction-type").addEventListener("change", updatePaymentMethodVisibility);
 $("#transaction-form").addEventListener("submit", event => {
   event.preventDefault();
-  transactions.push({ id: makeId(), type: $("#transaction-type").value, amount: Number($("#transaction-amount").value), category: $("#transaction-category").value.trim(), transaction_date: $("#transaction-date").value, description: $("#transaction-description").value.trim() });
-  saveData(); event.target.reset(); $("#transaction-date").value = localIsoDate(); updateDashboard();
+  const type = $("#transaction-type").value;
+  const paymentMethod = type === "expense" ? $("#payment-method").value : "";
+  transactions.push({ id: makeId(), type, amount: Number($("#transaction-amount").value), category: $("#transaction-category").value.trim(), payment_method: paymentMethod, transaction_date: $("#transaction-date").value, description: $("#transaction-description").value.trim() });
+  if (paymentMethod === "pagbank" || paymentMethod === "mercado") delete cardBills[`${paymentMethod}:${$("#transaction-date").value.slice(0, 7)}`];
+  saveData(); event.target.reset(); $("#transaction-date").value = localIsoDate(); updatePaymentMethodVisibility(); updateDashboard();
 });
 $("#investment-form").addEventListener("submit", event => {
   event.preventDefault();
@@ -64,13 +100,29 @@ $("#investment-form").addEventListener("submit", event => {
   saveData(); event.target.reset(); updateDashboard();
 });
 document.addEventListener("click", event => {
+  const billButton = event.target.closest(".bill-status");
+  if (billButton && !billButton.disabled) {
+    cardBills[`${billButton.dataset.card}:${billButton.dataset.month}`] = { paid: true, paid_at: localIsoDate() };
+    saveData(); updateDashboard(); return;
+  }
   const button = event.target.closest(".delete"); if (!button) return;
   if (button.dataset.kind === "transaction") transactions = transactions.filter(item => item.id !== button.dataset.id);
   else investments = investments.filter(item => item.id !== button.dataset.id);
   saveData(); updateDashboard();
 });
+document.addEventListener("submit", event => {
+  const form = event.target.closest(".loan-deposit-form"); if (!form) return;
+  event.preventDefault();
+  const loan = loans.find(item => item.id === form.dataset.id);
+  const amount = Number(new FormData(form).get("amount"));
+  if (!loan || !amount || amount <= 0) return;
+  const deposited = Math.min(amount, Math.max(0, loan.total - loan.paid));
+  loan.paid = Number((loan.paid + deposited).toFixed(2));
+  loan.deposits = [...(loan.deposits || []), { id: makeId(), amount: deposited, date: localIsoDate() }];
+  saveData(); updateDashboard();
+});
 $("#export-button").addEventListener("click", () => {
-  const file = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), transactions, investments }, null, 2)], { type: "application/json" });
+  const file = new Blob([JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), transactions, investments, loans, cardBills }, null, 2)], { type: "application/json" });
   const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(file), download: `meu-fluxo-backup-${localIsoDate()}.json` });
   link.click(); URL.revokeObjectURL(link.href);
 });
@@ -79,7 +131,7 @@ $("#import-input").addEventListener("change", async event => {
   try {
     const backup = JSON.parse(await file.text());
     if (!Array.isArray(backup.transactions) || !Array.isArray(backup.investments)) throw new Error();
-    transactions = backup.transactions; investments = backup.investments; saveData(); updateDashboard(); alert("Backup importado com sucesso.");
+    transactions = backup.transactions; investments = backup.investments; loans = Array.isArray(backup.loans) ? backup.loans : defaultLoans(); cardBills = backup.cardBills && typeof backup.cardBills === "object" ? backup.cardBills : {}; saveData(); updateDashboard(); alert("Backup importado com sucesso.");
   } catch { alert("Não foi possível importar esse arquivo de backup."); }
   event.target.value = "";
 });
@@ -87,4 +139,5 @@ $("#import-input").addEventListener("change", async event => {
 const now = new Date();
 $("#reference-month").value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 $("#transaction-date").value = localIsoDate(now);
+updatePaymentMethodVisibility();
 loadData();
