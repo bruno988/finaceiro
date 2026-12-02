@@ -9,8 +9,36 @@ let cardBills = {};
 function makeId() { return crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`; }
 function escapeHtml(text = "") { return String(text).replace(/[&<>'"]/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[char])); }
 function localIsoDate(date = new Date()) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }
+function monthValue(date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`; }
+function formatDate(date) { return new Intl.DateTimeFormat("pt-BR").format(date); }
+function cycleForClosingMonth(month) {
+  const [year, monthNumber] = month.split("-").map(Number);
+  const startsAt = new Date(year, monthNumber - 2, 25, 12);
+  const endsAt = new Date(year, monthNumber - 1, 24, 12, 59, 59);
+  return { startsAt, endsAt, key: monthValue(startsAt), label: startsAt.toLocaleDateString("pt-BR", { month: "long", year: "numeric" }) };
+}
+function cycleForDate(dateString) {
+  const date = new Date(`${dateString}T12:00`);
+  const closingDate = new Date(date.getFullYear(), date.getMonth() + (date.getDate() >= 25 ? 1 : 0), 1);
+  return cycleForClosingMonth(monthValue(closingDate));
+}
+function currentClosingMonth(date = new Date()) {
+  return monthValue(new Date(date.getFullYear(), date.getMonth() + (date.getDate() >= 25 ? 1 : 0), 1));
+}
 function defaultLoans() { return [{ id: "emprestimo-dentista", name: "Empréstimo dentista", total: 5000, paid: 1952.65, monthly_amount: 417, deposits: [] }]; }
-function saveData() { localStorage.setItem(storageKey, JSON.stringify({ version: 2, transactions, investments, loans, cardBills })); }
+function saveData() { localStorage.setItem(storageKey, JSON.stringify({ version: 3, transactions, investments, loans, cardBills })); }
+
+function migrateCardBills(saved) {
+  if (Number(saved.version) >= 3 || !saved.cardBills || typeof saved.cardBills !== "object") return saved.cardBills || {};
+  return Object.entries(saved.cardBills).reduce((migrated, [key, value]) => {
+    const separator = key.indexOf(":");
+    const card = key.slice(0, separator);
+    const oldMonth = key.slice(separator + 1);
+    const newKey = separator > 0 && /^\d{4}-\d{2}$/.test(oldMonth) ? `${card}:${cycleForClosingMonth(oldMonth).key}` : key;
+    if (!migrated[newKey]) migrated[newKey] = value;
+    return migrated;
+  }, {});
+}
 
 function loadData() {
   try {
@@ -18,7 +46,7 @@ function loadData() {
     transactions = Array.isArray(saved.transactions) ? saved.transactions : [];
     investments = Array.isArray(saved.investments) ? saved.investments : [];
     loans = Array.isArray(saved.loans) ? saved.loans : defaultLoans();
-    cardBills = saved.cardBills && typeof saved.cardBills === "object" ? saved.cardBills : {};
+    cardBills = migrateCardBills(saved);
   } catch { transactions = []; investments = []; loans = defaultLoans(); cardBills = {}; }
   saveData();
   updateDashboard();
@@ -26,7 +54,12 @@ function loadData() {
 
 function updateDashboard() {
   const month = $("#reference-month").value;
-  const visible = transactions.filter(t => t.transaction_date?.startsWith(month));
+  const cycle = cycleForClosingMonth(month);
+  const visible = transactions.filter(t => {
+    const date = new Date(`${t.transaction_date}T12:00`);
+    return date >= cycle.startsAt && date <= cycle.endsAt;
+  });
+  $("#cycle-description").textContent = `Ciclo de ${cycle.label}: ${formatDate(cycle.startsAt)} a ${formatDate(cycle.endsAt)}. Fecha no dia 25.`;
   const income = visible.filter(t => t.type === "income").reduce((sum, t) => sum + Number(t.amount), 0);
   const expense = visible.filter(t => t.type === "expense").reduce((sum, t) => sum + Number(t.amount), 0);
   const invested = investments.reduce((sum, item) => sum + Number(item.current_value), 0);
@@ -36,19 +69,19 @@ function updateDashboard() {
   $("#investment-total").textContent = money.format(invested);
 
   renderLoans();
-  renderCardBills(month, visible);
+  renderCardBills(cycle, visible);
 
   const byCategory = Object.entries(visible.filter(t => t.type === "expense").reduce((map, t) => ({ ...map, [t.category]: (map[t.category] || 0) + Number(t.amount) }), {})).sort((a, b) => b[1] - a[1]);
   const maximum = byCategory[0]?.[1] || 1;
-  $("#categories").innerHTML = byCategory.length ? byCategory.map(([category, value]) => `<div class="bar-row"><span>${escapeHtml(category)}</span><div class="bar-track"><div class="bar-fill" style="width:${value / maximum * 100}%"></div></div><strong>${money.format(value)}</strong></div>`).join("") : "<p class='muted'>Ainda não há despesas neste mês.</p>";
+  $("#categories").innerHTML = byCategory.length ? byCategory.map(([category, value]) => `<div class="bar-row"><span>${escapeHtml(category)}</span><div class="bar-track"><div class="bar-fill" style="width:${value / maximum * 100}%"></div></div><strong>${money.format(value)}</strong></div>`).join("") : "<p class='muted'>Ainda não há despesas neste ciclo.</p>";
   const tips = [];
-  if (!visible.length) tips.push("Comece registrando suas receitas e despesas para receber análises personalizadas.");
-  if (income && expense > income) tips.push(`Suas despesas estão ${money.format(expense - income)} acima das receitas neste mês. Vale revisar os maiores gastos.`);
-  else if (income && expense) tips.push(`Você preservou ${money.format(income - expense)} das receitas neste mês. Considere transformar uma parte em aporte.`);
+  if (!visible.length) tips.push("Ainda não há movimentações neste ciclo.");
+  if (income && expense > income) tips.push(`Suas despesas estão ${money.format(expense - income)} acima das receitas neste ciclo. Vale revisar os maiores gastos.`);
+  else if (income && expense) tips.push(`Você preservou ${money.format(income - expense)} das receitas neste ciclo. Considere transformar uma parte em aporte.`);
   if (byCategory[0] && expense) tips.push(`${byCategory[0][0]} é sua maior categoria: ${money.format(byCategory[0][1])}, ou ${Math.round(byCategory[0][1] / expense * 100)}% das despesas.`);
   if (!investments.length) tips.push("Você ainda não cadastrou investimentos. Comece anotando o valor atual de cada aplicação para acompanhar seu patrimônio.");
   $("#insights").innerHTML = tips.map(tip => `<div class="insight">${tip}</div>`).join("");
-  $("#transactions-list").innerHTML = visible.length ? [...visible].sort((a, b) => b.transaction_date.localeCompare(a.transaction_date)).map(t => recordHtml(t, "transaction")).join("") : "<p class='muted'>Nenhum lançamento no período.</p>";
+  $("#transactions-list").innerHTML = visible.length ? [...visible].sort((a, b) => b.transaction_date.localeCompare(a.transaction_date)).map(t => recordHtml(t, "transaction")).join("") : "<p class='muted'>Nenhum lançamento no ciclo.</p>";
   $("#investment-list").innerHTML = investments.length ? investments.map(i => recordHtml(i, "investment")).join("") : "<p class='muted'>Nenhum investimento cadastrado.</p>";
 }
 
@@ -62,13 +95,13 @@ function renderLoans() {
   }).join("");
 }
 
-function renderCardBills(month, visible) {
+function renderCardBills(cycle, visible) {
   const cards = [{ id: "pagbank", name: "Cartão PagBank" }, { id: "mercado", name: "Cartão Mercado Pago" }];
   $("#card-bills").innerHTML = cards.map(card => {
     const total = visible.filter(t => t.type === "expense" && t.payment_method === card.id).reduce((sum, t) => sum + Number(t.amount), 0);
-    const key = `${card.id}:${month}`;
+    const key = `${card.id}:${cycle.key}`;
     const paid = Boolean(cardBills[key]?.paid);
-    return `<div class="card-bill"><div><strong>${card.name}</strong><small>Fatura de ${month.split("-").reverse().join("/")}</small></div><div class="card-bill-value"><strong>${money.format(total)}</strong><button class="bill-status ${paid ? "paid" : ""}" data-card="${card.id}" data-month="${month}" ${total ? "" : "disabled"}>${paid ? "Fatura paga" : "Marcar como paga"}</button></div></div>`;
+    return `<div class="card-bill"><div><strong>${card.name}</strong><small>Fatura do ciclo ${formatDate(cycle.startsAt)} a ${formatDate(cycle.endsAt)}</small></div><div class="card-bill-value"><strong>${money.format(total)}</strong><button class="bill-status ${paid ? "paid" : ""}" data-card="${card.id}" data-cycle="${cycle.key}" ${total ? "" : "disabled"}>${paid ? "Fatura paga" : "Marcar como paga"}</button></div></div>`;
   }).join("");
 }
 
@@ -91,7 +124,7 @@ $("#transaction-form").addEventListener("submit", event => {
   const type = $("#transaction-type").value;
   const paymentMethod = type === "expense" ? $("#payment-method").value : "";
   transactions.push({ id: makeId(), type, amount: Number($("#transaction-amount").value), category: $("#transaction-category").value.trim(), payment_method: paymentMethod, transaction_date: $("#transaction-date").value, description: $("#transaction-description").value.trim() });
-  if (paymentMethod === "pagbank" || paymentMethod === "mercado") delete cardBills[`${paymentMethod}:${$("#transaction-date").value.slice(0, 7)}`];
+  if (paymentMethod === "pagbank" || paymentMethod === "mercado") delete cardBills[`${paymentMethod}:${cycleForDate($("#transaction-date").value).key}`];
   saveData(); event.target.reset(); $("#transaction-date").value = localIsoDate(); updatePaymentMethodVisibility(); updateDashboard();
 });
 $("#investment-form").addEventListener("submit", event => {
@@ -102,7 +135,7 @@ $("#investment-form").addEventListener("submit", event => {
 document.addEventListener("click", event => {
   const billButton = event.target.closest(".bill-status");
   if (billButton && !billButton.disabled) {
-    cardBills[`${billButton.dataset.card}:${billButton.dataset.month}`] = { paid: true, paid_at: localIsoDate() };
+    cardBills[`${billButton.dataset.card}:${billButton.dataset.cycle}`] = { paid: true, paid_at: localIsoDate() };
     saveData(); updateDashboard(); return;
   }
   const button = event.target.closest(".delete"); if (!button) return;
@@ -137,7 +170,7 @@ $("#import-input").addEventListener("change", async event => {
 });
 
 const now = new Date();
-$("#reference-month").value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+$("#reference-month").value = currentClosingMonth(now);
 $("#transaction-date").value = localIsoDate(now);
 updatePaymentMethodVisibility();
 loadData();
